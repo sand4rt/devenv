@@ -1233,6 +1233,17 @@ fn handle_key_event(
             }
         }
 
+        Some(Action::OpenInEditor) => {
+            if let Ok(mut ui) = ui_state.write()
+                && let ViewMode::ExpandedLogs { activity_id } = ui.view_mode
+            {
+                ui.view_mode = ViewMode::OpenEditor {
+                    activity_id,
+                    from_logs: true,
+                };
+            }
+        }
+
         Some(Action::Copy) => {
             let selection = match (sel.anchor, sel.cursor) {
                 (Some(anchor), Some(cursor)) => Some(Selection::from_anchor_cursor(anchor, cursor)),
@@ -1589,6 +1600,7 @@ fn render_expanded_view_custom(
                         Action::Bottom,
                         Action::Search,
                         Action::Copy,
+                        Action::OpenInEditor,
                         Action::Back,
                     ],
                 ),

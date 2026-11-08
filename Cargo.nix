@@ -10167,6 +10167,10 @@ rec {
             packageId = "serde_norway";
           }
           {
+            name = "tempfile";
+            packageId = "tempfile";
+          }
+          {
             name = "thiserror";
             packageId = "thiserror 2.0.18";
           }

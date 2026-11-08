@@ -77,7 +77,8 @@
           "hide_stopped_processes": false,
           "follow_logs": true,
           "log_preview_lines": 10,
-          "log_history_lines": 1000
+          "log_history_lines": 1000,
+          "editor": null
         }
       }
     },
@@ -180,7 +181,8 @@
             "hide_stopped_processes": false,
             "follow_logs": true,
             "log_preview_lines": 10,
-            "log_history_lines": 1000
+            "log_history_lines": 1000,
+            "editor": null
           }
         }
       },
@@ -615,6 +617,13 @@
               },
               "uniqueItems": true
             },
+            "open_in_editor": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/KeySequence"
+              },
+              "uniqueItems": true
+            },
             "search": {
               "type": "array",
               "items": {
@@ -783,6 +792,13 @@
               },
               "uniqueItems": true
             },
+            "open_in_editor": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/KeySequence"
+              },
+              "uniqueItems": true
+            },
             "back": {
               "type": "array",
               "items": {
@@ -881,6 +897,14 @@
           "minimum": 1,
           "maximum": 1000000,
           "default": 1000
+        },
+        "editor": {
+          "description": "Command used to open logs with the `open_in_editor` action.\nFalls back to `$VISUAL`, then `$EDITOR`, then `vi`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "additionalProperties": false

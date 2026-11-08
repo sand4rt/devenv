@@ -277,9 +277,9 @@ The contexts and actions are:
 
 | Context | Actions |
 | --- | --- |
-| `main` | `move_down`, `move_up`, `half_page_down`, `half_page_up`, `activate`, `expand`, `collapse`, `open_logs`, `search`, `restart_process`, `stop_process`, `toggle_stopped`, `cancel` |
+| `main` | `move_down`, `move_up`, `half_page_down`, `half_page_up`, `activate`, `expand`, `collapse`, `open_logs`, `open_in_editor`, `search`, `restart_process`, `stop_process`, `toggle_stopped`, `cancel` |
 | `process_search` | `next_match`, `previous_match`, `accept`, `cancel` |
-| `logs` | `line_down`, `line_up`, `half_page_down`, `half_page_up`, `page_down`, `page_up`, `top`, `bottom`, `search`, `next_match`, `previous_match`, `copy`, `back` |
+| `logs` | `line_down`, `line_up`, `half_page_down`, `half_page_up`, `page_down`, `page_up`, `top`, `bottom`, `search`, `next_match`, `previous_match`, `copy`, `open_in_editor`, `back` |
 | `log_search` | `accept`, `cancel` |
 | `prompt` | `cancel`, `quit`, `stop_manager` |
 
@@ -379,6 +379,7 @@ tui:
     follow_logs: true
     log_preview_lines: 10
     log_history_lines: 1000
+    # editor: nvim
 ```
 
 - `mouse` enables selection and wheel scrolling in fullscreen logs.
@@ -386,3 +387,4 @@ tui:
 - `follow_logs` controls the initial fullscreen log mode.
 - `log_preview_lines` sets the maximum collapsed preview size from 1 through 1000.
 - `log_history_lines` sets retained lines per build from `log_preview_lines` through 1,000,000.
+- `editor` is the command used by `open_in_editor` (`e` by default). It falls back to `$VISUAL`, then `$EDITOR`, then `vi`. The logs are written to a temporary file with escape sequences removed and new lines are appended while the editor is open; Neovim 0.13 and newer reload the file automatically. `nvim`, `vim` and `vi` open at the last line.

@@ -834,6 +834,9 @@ pub struct BehaviorConfig {
     pub log_preview_lines: usize,
     #[schemars(range(min = 1, max = 1_000_000))]
     pub log_history_lines: usize,
+    /// Command used to open logs with the `open_in_editor` action.
+    /// Falls back to `$VISUAL`, then `$EDITOR`, then `vi`.
+    pub editor: Option<String>,
 }
 
 impl Default for BehaviorConfig {
@@ -844,6 +847,7 @@ impl Default for BehaviorConfig {
             follow_logs: true,
             log_preview_lines: 10,
             log_history_lines: 1000,
+            editor: None,
         }
     }
 }
@@ -971,6 +975,7 @@ pub enum Action {
     Expand,
     Collapse,
     OpenLogs,
+    OpenInEditor,
     Search,
     RestartProcess,
     StopProcess,
@@ -1002,6 +1007,7 @@ impl Action {
             Self::Expand => "expand",
             Self::Collapse => "collapse",
             Self::OpenLogs => "open_logs",
+            Self::OpenInEditor => "open_in_editor",
             Self::Search => "search",
             Self::RestartProcess => "restart_process",
             Self::StopProcess => "stop_process",
@@ -1038,6 +1044,7 @@ impl Action {
             Self::Expand => "expand",
             Self::Collapse => "collapse",
             Self::OpenLogs => "logs",
+            Self::OpenInEditor => "editor",
             Self::Search => "search",
             Self::RestartProcess => "restart",
             Self::StopProcess => "stop",
@@ -1069,6 +1076,7 @@ fn actions_for(context: KeyContext) -> &'static [Action] {
             Action::Expand,
             Action::Collapse,
             Action::OpenLogs,
+            Action::OpenInEditor,
             Action::Search,
             Action::RestartProcess,
             Action::StopProcess,
@@ -1095,6 +1103,7 @@ fn actions_for(context: KeyContext) -> &'static [Action] {
             Action::NextMatch,
             Action::PreviousMatch,
             Action::Copy,
+            Action::OpenInEditor,
             Action::Back,
         ],
         KeyContext::LogSearch => &[Action::Accept, Action::Cancel],
@@ -1422,6 +1431,7 @@ fn default_bindings() -> Vec<(KeyContext, Action, Vec<&'static str>)> {
         (Main, Expand, vec!["right", "l"]),
         (Main, Collapse, vec!["left", "h"]),
         (Main, OpenLogs, vec!["ctrl+e"]),
+        (Main, OpenInEditor, vec!["e"]),
         (Main, Search, vec!["/"]),
         (Main, RestartProcess, vec!["ctrl+r"]),
         (Main, StopProcess, vec!["ctrl+x"]),
@@ -1444,6 +1454,7 @@ fn default_bindings() -> Vec<(KeyContext, Action, Vec<&'static str>)> {
         (Logs, NextMatch, vec!["n"]),
         (Logs, PreviousMatch, vec!["shift+n"]),
         (Logs, Copy, vec!["y"]),
+        (Logs, OpenInEditor, vec!["e"]),
         (Logs, Back, vec!["q", "esc", "ctrl+e"]),
         (LogSearch, Accept, vec!["enter"]),
         (LogSearch, Cancel, vec!["esc"]),

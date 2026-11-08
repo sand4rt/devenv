@@ -11,6 +11,7 @@ pub mod tracing_interface;
 pub mod app;
 pub mod components;
 pub mod config;
+mod editor;
 pub mod expanded_view;
 mod inline_terminal;
 pub mod model;
