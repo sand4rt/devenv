@@ -78,7 +78,7 @@
           "follow_logs": true,
           "log_preview_lines": 10,
           "log_history_lines": 1000,
-          "editor": null
+          "log_viewer": null
         }
       }
     },
@@ -182,7 +182,7 @@
             "follow_logs": true,
             "log_preview_lines": 10,
             "log_history_lines": 1000,
-            "editor": null
+            "log_viewer": null
           }
         }
       },
@@ -617,13 +617,6 @@
               },
               "uniqueItems": true
             },
-            "open_in_editor": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/KeySequence"
-              },
-              "uniqueItems": true
-            },
             "search": {
               "type": "array",
               "items": {
@@ -792,13 +785,6 @@
               },
               "uniqueItems": true
             },
-            "open_in_editor": {
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/KeySequence"
-              },
-              "uniqueItems": true
-            },
             "back": {
               "type": "array",
               "items": {
@@ -898,8 +884,8 @@
           "maximum": 1000000,
           "default": 1000
         },
-        "editor": {
-          "description": "Command used to open logs with the `open_in_editor` action.\nFalls back to `$VISUAL`, then `$EDITOR`, then `vi`.",
+        "log_viewer": {
+          "description": "Replaces the built-in fullscreen log viewer. `builtin` (default) keeps it,\n`editor` uses `$VISUAL`, then `$EDITOR`, then `vi`; any other value is a\ncustom command that receives the log file path as its last argument.",
           "type": [
             "string",
             "null"

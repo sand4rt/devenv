@@ -1987,7 +1987,6 @@ fn build_summary_view_impl(ctx: &SummaryViewContext, terminal_width: u16) -> Any
                     }
                     if selected_has_logs || is_process {
                         actions.push(crate::config::Action::OpenLogs);
-                        actions.push(crate::config::Action::OpenInEditor);
                     }
                     if is_stoppable {
                         actions.push(crate::config::Action::StopProcess);

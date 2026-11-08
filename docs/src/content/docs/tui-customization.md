@@ -379,6 +379,7 @@ tui:
     follow_logs: true
     log_preview_lines: 10
     log_history_lines: 1000
+    # log_viewer: editor
     # editor: nvim
 ```
 
@@ -387,4 +388,5 @@ tui:
 - `follow_logs` controls the initial fullscreen log mode.
 - `log_preview_lines` sets the maximum collapsed preview size from 1 through 1000.
 - `log_history_lines` sets retained lines per build from `log_preview_lines` through 1,000,000.
+- `log_viewer` replaces the built-in fullscreen log viewer that `open_logs` (`ctrl+e`) opens. Omit it or use `builtin` for the default. `editor` opens the logs in `$VISUAL`, then `$EDITOR`, then `vi`. Any other value is a custom command that receives the log file path as its last argument, for example `nvim -R` or `less +F`. The logs are written to a temporary file with escape sequences removed, and new lines are appended while the viewer is open; Neovim 0.13 and newer reload the file automatically. `nvim`, `vim` and `vi` open at the last line.
 - `editor` is the command used by `open_in_editor` (`e` by default). It falls back to `$VISUAL`, then `$EDITOR`, then `vi`. The logs are written to a temporary file with escape sequences removed and new lines are appended while the editor is open; Neovim 0.13 and newer reload the file automatically. `nvim`, `vim` and `vi` open at the last line.

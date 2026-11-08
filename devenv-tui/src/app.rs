@@ -769,7 +769,6 @@ fn canonical_key_event(action: Action) -> KeyEvent {
         Action::Expand => (KeyCode::Right, KeyModifiers::NONE),
         Action::Collapse => (KeyCode::Left, KeyModifiers::NONE),
         Action::OpenLogs => (KeyCode::Char('e'), KeyModifiers::CONTROL),
-        Action::OpenInEditor => (KeyCode::Char('e'), KeyModifiers::NONE),
         Action::Search => (KeyCode::Char('/'), KeyModifiers::NONE),
         Action::RestartProcess => (KeyCode::Char('r'), KeyModifiers::CONTROL),
         Action::StopProcess => (KeyCode::Char('x'), KeyModifiers::CONTROL),
@@ -1246,17 +1245,16 @@ fn MainView(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                             if let Ok(mut ui) = ui_state.write()
                                 && let Some(activity_id) = ui.selected_activity
                             {
-                                ui.view_mode = ViewMode::ExpandedLogs { activity_id };
-                                should_exit.set(true);
-                            }
-                        }
-                        KeyCode::Char('e') if action == Some(Action::OpenInEditor) => {
-                            if let Ok(mut ui) = ui_state.write()
-                                && let Some(activity_id) = ui.selected_activity
-                            {
-                                ui.view_mode = ViewMode::OpenEditor {
-                                    activity_id,
-                                    from_logs: false,
+                                ui.view_mode = if ui
+                                    .preferences
+                                    .behavior
+                                    .log_viewer
+                                    .as_deref()
+                                    .is_some_and(|v| v != "builtin")
+                                {
+                                    ViewMode::ExternalLogs { activity_id }
+                                } else {
+                                    ViewMode::ExpandedLogs { activity_id }
                                 };
                                 should_exit.set(true);
                             }
@@ -1549,39 +1547,34 @@ async fn run_view(
             inline_terminal.invalidate();
             result.and(resume_result)
         }
-        ViewMode::OpenEditor {
-            activity_id,
-            from_logs,
-        } => {
-            let editor = ui_state
+        ViewMode::ExternalLogs { activity_id } => {
+            let viewer = ui_state
                 .read()
                 .ok()
-                .and_then(|ui| ui.preferences.behavior.editor.clone());
+                .and_then(|ui| ui.preferences.behavior.log_viewer.clone())
+                .unwrap_or_default();
 
             inline_terminal.clear()?;
             inline_terminal.suspend()?;
             let result =
-                crate::editor::open_in_editor(activity_model.clone(), activity_id, editor).await;
+                crate::external_viewer::open_in_viewer(activity_model.clone(), activity_id, viewer)
+                    .await;
             let resume_result = inline_terminal
                 .reanchor()
                 .and_then(|()| inline_terminal.resume());
             inline_terminal.invalidate();
 
             if let Ok(mut ui) = ui_state.write() {
-                ui.view_mode = if from_logs {
-                    ViewMode::ExpandedLogs { activity_id }
-                } else {
-                    ViewMode::Main
-                };
+                ui.view_mode = ViewMode::Main;
             }
             model_version.fetch_add(1, Ordering::Release);
             notify.notify_waiters();
 
             match result {
                 Ok(status) if !status.success() => {
-                    tracing::warn!(%status, "editor exited with an error");
+                    tracing::warn!(%status, "log viewer exited with an error");
                 }
-                Err(error) => tracing::warn!(%error, "failed to run editor"),
+                Err(error) => tracing::warn!(%error, "failed to run log viewer"),
                 Ok(_) => {}
             }
             resume_result

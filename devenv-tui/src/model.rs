@@ -411,9 +411,8 @@ pub enum ViewMode {
     /// Expanded log view for a specific activity (fullscreen, uses alternate screen)
     /// Note: scroll_offset is managed as component-local state for immediate responsiveness
     ExpandedLogs { activity_id: u64 },
-    /// Hand the terminal to the user's editor with the activity's logs.
-    /// `from_logs` selects the view to return to afterwards.
-    OpenEditor { activity_id: u64, from_logs: bool },
+    /// Logs shown by the user-configured external log viewer (`log_viewer`).
+    ExternalLogs { activity_id: u64 },
 }
 
 /// Controls rendering behavior independent of view content.

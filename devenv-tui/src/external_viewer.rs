@@ -1,7 +1,7 @@
-//! Open an activity's logs in the user's editor.
+//! Show an activity's logs in a user-configured external viewer.
 //!
 //! The logs are written to a temporary file which is kept up to date while the
-//! editor is open, so editors that reload changed files (e.g. Neovim 0.13+ with
+//! viewer is open, so viewers that reload changed files (e.g. Neovim 0.13+ with
 //! `'autoread'`) follow new output.
 
 use crate::model::ActivityModel;
@@ -15,13 +15,21 @@ use tempfile::NamedTempFile;
 
 const APPEND_INTERVAL: Duration = Duration::from_millis(250);
 
-/// Pick the editor command: configured value, `$VISUAL`, `$EDITOR`, then `vi`.
-pub(crate) fn resolve_editor(
-    configured: Option<&str>,
+/// Turn the `log_viewer` setting into a command.
+///
+/// `editor` selects `$VISUAL`, then `$EDITOR`, then `vi`; anything else is
+/// used as the command itself.
+pub(crate) fn resolve_viewer(
+    setting: &str,
     visual: Option<&str>,
     editor: Option<&str>,
 ) -> Vec<String> {
-    [configured, visual, editor]
+    let candidates = if setting.trim() == "editor" {
+        [visual, editor]
+    } else {
+        [Some(setting), None]
+    };
+    candidates
         .into_iter()
         .flatten()
         .map(split_command)
@@ -29,10 +37,10 @@ pub(crate) fn resolve_editor(
         .unwrap_or_else(|| vec!["vi".to_string()])
 }
 
-pub(crate) fn resolve_editor_from_env(configured: Option<&str>) -> Vec<String> {
+pub(crate) fn resolve_viewer_from_env(setting: &str) -> Vec<String> {
     let visual = std::env::var("VISUAL").ok();
     let editor = std::env::var("EDITOR").ok();
-    resolve_editor(configured, visual.as_deref(), editor.as_deref())
+    resolve_viewer(setting, visual.as_deref(), editor.as_deref())
 }
 
 /// Split a command line into words, honouring quotes and backslash escapes.
@@ -82,14 +90,14 @@ pub(crate) fn split_command(input: &str) -> Vec<String> {
     words
 }
 
-/// Build the editor invocation for `path`.
+/// Build the viewer invocation for `path`.
 ///
 /// vim-family editors open at the last line; Neovim additionally enables
 /// `'autoread'` so appended log lines show up without a manual reload.
-pub(crate) fn build_command(editor: &[String], path: &Path) -> Command {
-    let program = editor.first().map(String::as_str).unwrap_or("vi");
+pub(crate) fn build_command(viewer: &[String], path: &Path) -> Command {
+    let program = viewer.first().map(String::as_str).unwrap_or("vi");
     let mut command = Command::new(program);
-    command.args(editor.iter().skip(1));
+    command.args(viewer.iter().skip(1));
     match Path::new(program)
         .file_name()
         .and_then(|name| name.to_str())
@@ -214,12 +222,12 @@ impl LogFile {
     }
 }
 
-/// Write the current logs to a temporary file and run the editor on it,
-/// appending new log lines until the editor exits.
-pub(crate) async fn open_in_editor(
+/// Write the current logs to a temporary file and run the viewer on it,
+/// appending new log lines until the viewer exits.
+pub(crate) async fn open_in_viewer(
     model: Arc<RwLock<ActivityModel>>,
     activity_id: u64,
-    configured_editor: Option<String>,
+    viewer_setting: String,
 ) -> io::Result<ExitStatus> {
     let name = model
         .read()
@@ -229,8 +237,8 @@ pub(crate) async fn open_in_editor(
     let mut log_file = LogFile::create(&name)?;
     log_file.sync_from_model(&model, activity_id)?;
     let path = log_file.path().to_path_buf();
-    let editor = resolve_editor_from_env(configured_editor.as_deref());
-    let mut command = build_command(&editor, &path);
+    let viewer = resolve_viewer_from_env(&viewer_setting);
+    let mut command = build_command(&viewer, &path);
 
     let log_file = Arc::new(std::sync::Mutex::new(log_file));
     let appender = tokio::spawn({
@@ -265,19 +273,23 @@ mod tests {
     }
 
     #[test]
-    fn resolve_prefers_config_then_visual_then_editor() {
+    fn resolve_editor_setting_prefers_visual_then_editor() {
         assert_eq!(
-            resolve_editor(Some("nvim -R"), Some("vim"), Some("nano")),
+            resolve_viewer("editor", Some("nvim -R"), Some("nano")),
             ["nvim", "-R"]
         );
-        assert_eq!(resolve_editor(None, Some("vim"), Some("nano")), ["vim"]);
-        assert_eq!(resolve_editor(None, None, Some("nano")), ["nano"]);
-        assert_eq!(resolve_editor(None, None, None), ["vi"]);
+        assert_eq!(resolve_viewer("editor", None, Some("nano")), ["nano"]);
+        assert_eq!(resolve_viewer("editor", Some(" "), Some("nano")), ["nano"]);
+        assert_eq!(resolve_viewer("editor", None, None), ["vi"]);
     }
 
     #[test]
-    fn resolve_skips_blank_values() {
-        assert_eq!(resolve_editor(Some("  "), Some(""), Some("nano")), ["nano"]);
+    fn resolve_custom_command_ignores_environment() {
+        assert_eq!(
+            resolve_viewer("less -R +F", Some("nvim"), Some("nano")),
+            ["less", "-R", "+F"]
+        );
+        assert_eq!(resolve_viewer("  ", Some("nvim"), None), ["vi"]);
     }
 
     #[test]
@@ -293,9 +305,9 @@ mod tests {
     #[test]
     fn build_command_adds_vim_family_arguments() {
         let path = Path::new("/tmp/x.log");
-        let args = |editor: &[&str]| -> Vec<String> {
-            let editor: Vec<String> = editor.iter().map(|s| s.to_string()).collect();
-            build_command(&editor, path)
+        let args = |viewer: &[&str]| -> Vec<String> {
+            let viewer: Vec<String> = viewer.iter().map(|s| s.to_string()).collect();
+            build_command(&viewer, path)
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect()
