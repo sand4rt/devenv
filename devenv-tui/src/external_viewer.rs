@@ -13,7 +13,43 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 use tempfile::NamedTempFile;
 
-const APPEND_INTERVAL: Duration = Duration::from_millis(250);
+const APPEND_INTERVAL: Duration = Duration::from_millis(50);
+
+/// Reload the log buffer whenever the file changes, following the tail when the
+/// cursor is on the last line. Neovim 0.13+ `'autoread'` watches files itself,
+/// but older versions only check on focus or `CursorHold`.
+const NVIM_FOLLOW_LUA: &str = r#"lua (function()
+  local uv = vim.uv or vim.loop
+  local buf = vim.api.nvim_get_current_buf()
+  local watcher = uv.new_fs_event()
+  if not watcher then return end
+  local pending = false
+  local function reload()
+    pending = false
+    if not vim.api.nvim_buf_is_valid(buf) then
+      watcher:stop()
+      return
+    end
+    local follow = {}
+    local last = vim.api.nvim_buf_line_count(buf)
+    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
+      follow[win] = vim.api.nvim_win_get_cursor(win)[1] >= last
+    end
+    vim.cmd('silent! checktime ' .. buf)
+    last = vim.api.nvim_buf_line_count(buf)
+    for win, at_end in pairs(follow) do
+      if at_end and vim.api.nvim_win_is_valid(win) then
+        vim.api.nvim_win_set_cursor(win, { last, 0 })
+      end
+    end
+  end
+  watcher:start(vim.api.nvim_buf_get_name(buf), {}, function()
+    if not pending then
+      pending = true
+      vim.schedule(reload)
+    end
+  end)
+end)()"#;
 
 /// Turn the `log_viewer` setting into a command.
 ///
@@ -92,8 +128,9 @@ pub(crate) fn split_command(input: &str) -> Vec<String> {
 
 /// Build the viewer invocation for `path`.
 ///
-/// vim-family editors open at the last line; Neovim additionally enables
-/// `'autoread'` so appended log lines show up without a manual reload.
+/// vim-family editors open at the last line. Neovim also gets a file watcher
+/// that reloads the buffer as soon as log lines are appended and keeps the
+/// cursor on the last line while it is already there.
 pub(crate) fn build_command(viewer: &[String], path: &Path) -> Command {
     let program = viewer.first().map(String::as_str).unwrap_or("vi");
     let mut command = Command::new(program);
@@ -103,7 +140,9 @@ pub(crate) fn build_command(viewer: &[String], path: &Path) -> Command {
         .and_then(|name| name.to_str())
     {
         Some("nvim") => {
-            command.args(["+", "-c", "setlocal autoread"]);
+            // Ex commands end at a newline; Lua does not need them.
+            let follow = NVIM_FOLLOW_LUA.replace('\n', " ");
+            command.args(["+", "-c", "setlocal autoread", "-c", &follow]);
         }
         Some("vim" | "vi") => {
             command.arg("+");
@@ -312,10 +351,11 @@ mod tests {
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect()
         };
-        assert_eq!(
-            args(&["nvim", "-R"]),
-            ["-R", "+", "-c", "setlocal autoread", "/tmp/x.log"]
-        );
+        let nvim = args(&["nvim", "-R"]);
+        assert_eq!(nvim[..4], ["-R", "+", "-c", "setlocal autoread"]);
+        assert_eq!(nvim[4], "-c");
+        assert!(nvim[5].starts_with("lua ") && !nvim[5].contains('\n'));
+        assert_eq!(nvim[6], "/tmp/x.log");
         assert_eq!(args(&["/usr/bin/vim"]), ["+", "/tmp/x.log"]);
         assert_eq!(args(&["vi"]), ["+", "/tmp/x.log"]);
         assert_eq!(args(&["nano"]), ["/tmp/x.log"]);
