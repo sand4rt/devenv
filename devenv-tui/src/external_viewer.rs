@@ -98,43 +98,6 @@ pub(crate) fn build_command(viewer: &[String], path: &Path) -> Command {
     command
 }
 
-/// Remove terminal escape sequences (CSI, OSC and two-byte escapes) and
-/// carriage returns from a log line.
-pub(crate) fn strip_ansi(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\x1b' => match chars.next() {
-                Some('[') => {
-                    for next in chars.by_ref() {
-                        if ('\x40'..='\x7e').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                Some(']') => {
-                    while let Some(next) = chars.next() {
-                        if next == '\x07' {
-                            break;
-                        }
-                        if next == '\x1b' {
-                            if chars.peek() == Some(&'\\') {
-                                chars.next();
-                            }
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            '\r' => {}
-            c => out.push(c),
-        }
-    }
-    out
-}
-
 /// Temporary log file for one activity, plus how much of the log it holds.
 pub(crate) struct LogFile {
     file: NamedTempFile,
@@ -174,7 +137,9 @@ impl LogFile {
         let skip = self.written.saturating_sub(buffer_start);
         let mut chunk = String::new();
         for line in logs.iter().skip(skip) {
-            chunk.push_str(&strip_ansi(line));
+            // Keep escape sequences (colors) for viewers that render them; drop
+            // carriage returns so progress lines do not show up as `^M`.
+            chunk.push_str(&line.replace('\r', ""));
             chunk.push('\n');
         }
         if !chunk.is_empty() {
@@ -297,27 +262,18 @@ mod tests {
     }
 
     #[test]
-    fn strip_ansi_removes_escape_sequences() {
-        assert_eq!(strip_ansi("\x1b[31mred\x1b[0m text"), "red text");
-        assert_eq!(strip_ansi("\x1b]0;title\x07after"), "after");
-        assert_eq!(
-            strip_ansi("\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\"),
-            "link"
-        );
-        assert_eq!(strip_ansi("progress\r"), "progress");
-        assert_eq!(strip_ansi("plain ünïcode"), "plain ünïcode");
-    }
-
-    #[test]
     fn log_file_appends_only_new_lines() {
         let mut file = LogFile::create("my build/1").unwrap();
         assert!(file.path().to_string_lossy().contains("devenv-my-build-1-"));
 
         file.sync(&lines(&["a", "b"]), 2).unwrap();
-        file.sync(&lines(&["a", "b", "\x1b[1mc\x1b[0m"]), 3)
+        file.sync(&lines(&["a", "b", "\x1b[1mc\x1b[0m\r"]), 3)
             .unwrap();
         file.sync(&lines(&["a", "b", "c"]), 3).unwrap();
-        assert_eq!(std::fs::read_to_string(file.path()).unwrap(), "a\nb\nc\n");
+        assert_eq!(
+            std::fs::read_to_string(file.path()).unwrap(),
+            "a\nb\n\x1b[1mc\x1b[0m\n"
+        );
     }
 
     #[test]
