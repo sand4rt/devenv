@@ -379,6 +379,7 @@ tui:
     follow_logs: true
     log_preview_lines: 10
     log_history_lines: 1000
+    # log_viewer: editor
 ```
 
 - `mouse` enables selection and wheel scrolling in fullscreen logs.
@@ -386,3 +387,4 @@ tui:
 - `follow_logs` controls the initial fullscreen log mode.
 - `log_preview_lines` sets the maximum collapsed preview size from 1 through 1000.
 - `log_history_lines` sets retained lines per build from `log_preview_lines` through 1,000,000.
+- `log_viewer` replaces the built-in fullscreen log viewer that `open_logs` (`ctrl+e`) opens. Omit it or use `builtin` for the default. `editor` opens the logs in `$VISUAL`, then `$EDITOR`, then `vi`. Any other value is a custom command that receives the log file path as its last argument, for example `nvim -R` or `less -R +F`. The logs are written to a temporary file named `devenv-*.log` as received, including escape sequences (colors), and new lines are appended while the viewer is open. Use a viewer that renders escape sequences, such as `less -R` or an editor terminal buffer, and one that reloads changed files to follow new output.

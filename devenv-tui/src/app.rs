@@ -1245,7 +1245,17 @@ fn MainView(mut hooks: Hooks) -> impl Into<AnyElement<'static>> {
                             if let Ok(mut ui) = ui_state.write()
                                 && let Some(activity_id) = ui.selected_activity
                             {
-                                ui.view_mode = ViewMode::ExpandedLogs { activity_id };
+                                ui.view_mode = if ui
+                                    .preferences
+                                    .behavior
+                                    .log_viewer
+                                    .as_deref()
+                                    .is_some_and(|v| v != "builtin")
+                                {
+                                    ViewMode::ExternalLogs { activity_id }
+                                } else {
+                                    ViewMode::ExpandedLogs { activity_id }
+                                };
                                 should_exit.set(true);
                             }
                         }
@@ -1536,6 +1546,38 @@ async fn run_view(
             let resume_result = inline_terminal.resume();
             inline_terminal.invalidate();
             result.and(resume_result)
+        }
+        ViewMode::ExternalLogs { activity_id } => {
+            let viewer = ui_state
+                .read()
+                .ok()
+                .and_then(|ui| ui.preferences.behavior.log_viewer.clone())
+                .unwrap_or_default();
+
+            inline_terminal.clear()?;
+            inline_terminal.suspend()?;
+            let result =
+                crate::external_viewer::open_in_viewer(activity_model.clone(), activity_id, viewer)
+                    .await;
+            let resume_result = inline_terminal
+                .reanchor()
+                .and_then(|()| inline_terminal.resume());
+            inline_terminal.invalidate();
+
+            if let Ok(mut ui) = ui_state.write() {
+                ui.view_mode = ViewMode::Main;
+            }
+            model_version.fetch_add(1, Ordering::Release);
+            notify.notify_waiters();
+
+            match result {
+                Ok(status) if !status.success() => {
+                    tracing::warn!(%status, "log viewer exited with an error");
+                }
+                Err(error) => tracing::warn!(%error, "failed to run log viewer"),
+                Ok(_) => {}
+            }
+            resume_result
         }
     }
 }

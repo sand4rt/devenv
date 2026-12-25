@@ -834,6 +834,10 @@ pub struct BehaviorConfig {
     pub log_preview_lines: usize,
     #[schemars(range(min = 1, max = 1_000_000))]
     pub log_history_lines: usize,
+    /// Replaces the built-in fullscreen log viewer. `builtin` (default) keeps it,
+    /// `editor` uses `$VISUAL`, then `$EDITOR`, then `vi`; any other value is a
+    /// custom command that receives the log file path as its last argument.
+    pub log_viewer: Option<String>,
 }
 
 impl Default for BehaviorConfig {
@@ -844,6 +848,7 @@ impl Default for BehaviorConfig {
             follow_logs: true,
             log_preview_lines: 10,
             log_history_lines: 1000,
+            log_viewer: None,
         }
     }
 }

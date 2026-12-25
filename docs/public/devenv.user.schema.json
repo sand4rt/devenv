@@ -77,7 +77,8 @@
           "hide_stopped_processes": false,
           "follow_logs": true,
           "log_preview_lines": 10,
-          "log_history_lines": 1000
+          "log_history_lines": 1000,
+          "log_viewer": null
         }
       }
     },
@@ -180,7 +181,8 @@
             "hide_stopped_processes": false,
             "follow_logs": true,
             "log_preview_lines": 10,
-            "log_history_lines": 1000
+            "log_history_lines": 1000,
+            "log_viewer": null
           }
         }
       },
@@ -881,6 +883,14 @@
           "minimum": 1,
           "maximum": 1000000,
           "default": 1000
+        },
+        "log_viewer": {
+          "description": "Replaces the built-in fullscreen log viewer. `builtin` (default) keeps it,\n`editor` uses `$VISUAL`, then `$EDITOR`, then `vi`; any other value is a\ncustom command that receives the log file path as its last argument.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
         }
       },
       "additionalProperties": false
