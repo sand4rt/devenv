@@ -226,6 +226,11 @@ pub enum SequenceEvent {
     ForwardScreenTitle {
         raw_bytes: Vec<u8>,
     },
+    /// Kitty graphics command (`ESC _ G ... ST`) forwarded verbatim. Commands
+    /// that draw at the cursor are dropped, see `forwards_graphics`.
+    ForwardApc {
+        raw_bytes: Vec<u8>,
+    },
     /// `ESC =` (DECKPAM) or `ESC >` (DECKPNM) — keypad application/numeric mode.
     /// Part of `smkx`/`rmkx` terminfo capabilities alongside DECCKM.
     KeypadMode {
@@ -258,6 +263,9 @@ const MAX_CSI_PARAMS: usize = 16;
 const MAX_CSI_INTERMEDIATES: usize = 2;
 /// Maximum string control payload size before giving up.
 const MAX_STRING_PAYLOAD: usize = 4096;
+/// Kitty graphics chunks carry 4096 bytes of data plus their control keys, and
+/// some clients send whole images unchunked.
+const MAX_APC_PAYLOAD: usize = 1 << 20;
 
 /// Classification result for a complete CSI sequence.
 enum CsiClass {
@@ -372,6 +380,10 @@ enum RouterState {
     ScreenTitle,
     /// ESC seen while in screen/tmux title — could be ST or start of new sequence.
     ScreenTitleEsc,
+    /// APC sequence accumulator (`ESC _ ... ST`).
+    Apc,
+    /// ESC seen while in APC — could be ST or start of new sequence.
+    ApcEsc,
 }
 
 /// Full CSI parameter accumulator.
@@ -465,8 +477,8 @@ impl CsiParamState {
 /// Byte-level scanner that detects escape sequences in raw PTY output.
 ///
 /// Routes `ESC [` to the CSI parameter accumulator, `ESC ]` to the OSC parser,
-/// `ESC P` to the DCS accumulator, and `ESC k` to the screen/tmux title
-/// accumulator.
+/// `ESC P` to the DCS accumulator, `ESC _` to the APC accumulator, and `ESC k`
+/// to the screen/tmux title accumulator.
 /// State persists across calls to handle sequences split across buffer boundaries.
 pub struct EscapeScanner {
     state: RouterState,
@@ -474,6 +486,8 @@ pub struct EscapeScanner {
     dec_parser: DecModeParser,
     osc_parser: OscParser,
     csi_params: CsiParamState,
+    /// The remaining chunks of a dropped graphics command must be dropped too.
+    dropping_graphics_chunks: bool,
 }
 
 impl Default for EscapeScanner {
@@ -498,6 +512,7 @@ impl EscapeScanner {
                 has_question: false,
                 dec_rejected: false,
             },
+            dropping_graphics_chunks: false,
         }
     }
 
@@ -527,42 +542,7 @@ impl EscapeScanner {
                     }
                 }
 
-                RouterState::Esc => {
-                    self.seq_bytes.push(byte);
-                    match byte {
-                        b'[' => {
-                            self.state = RouterState::Csi;
-                            self.dec_parser.reset();
-                            self.csi_params.reset();
-                        }
-                        b']' => {
-                            self.state = RouterState::Osc;
-                            self.osc_parser.reset();
-                        }
-                        b'P' => {
-                            self.state = RouterState::Dcs;
-                        }
-                        b'k' => {
-                            self.state = RouterState::ScreenTitle;
-                        }
-                        b'=' | b'>' => {
-                            // DECKPAM (ESC =) / DECKPNM (ESC >)
-                            self.seq_bytes.clear();
-                            events.push(SequenceEvent::KeypadMode {
-                                application: byte == b'=',
-                            });
-                            self.state = RouterState::Ground;
-                        }
-                        0x1b => {
-                            // Another ESC restarts the sequence
-                            self.seq_bytes.clear();
-                            self.seq_bytes.push(byte);
-                        }
-                        _ => {
-                            self.reset();
-                        }
-                    }
-                }
+                RouterState::Esc => self.handle_after_esc(byte, events),
 
                 RouterState::Csi => {
                     if byte == 0x1b {
@@ -798,8 +778,105 @@ impl EscapeScanner {
                         }
                     }
                 }
+
+                RouterState::Apc => {
+                    self.seq_bytes.push(byte);
+                    if byte == 0x1b {
+                        self.state = RouterState::ApcEsc;
+                    } else if matches!(byte, 0x18 | 0x1a) || self.seq_bytes.len() > MAX_APC_PAYLOAD
+                    {
+                        self.reset();
+                    }
+                }
+
+                RouterState::ApcEsc => {
+                    if byte == b'\\' {
+                        self.seq_bytes.push(byte);
+                        self.handle_apc_final(events);
+                    } else {
+                        // ESC wasn't ST — abort APC and start over from it.
+                        self.seq_bytes.clear();
+                        self.seq_bytes.push(0x1b);
+                        self.handle_after_esc(byte, events);
+                    }
+                }
             }
         }
+    }
+
+    /// Handle the byte that follows an ESC.
+    fn handle_after_esc(&mut self, byte: u8, events: &mut Vec<SequenceEvent>) {
+        self.seq_bytes.push(byte);
+        match byte {
+            b'[' => {
+                self.state = RouterState::Csi;
+                self.dec_parser.reset();
+                self.csi_params.reset();
+            }
+            b']' => {
+                self.state = RouterState::Osc;
+                self.osc_parser.reset();
+            }
+            b'P' => {
+                self.state = RouterState::Dcs;
+            }
+            b'_' => {
+                self.state = RouterState::Apc;
+            }
+            b'k' => {
+                self.state = RouterState::ScreenTitle;
+            }
+            b'=' | b'>' => {
+                // DECKPAM (ESC =) / DECKPNM (ESC >)
+                self.seq_bytes.clear();
+                events.push(SequenceEvent::KeypadMode {
+                    application: byte == b'=',
+                });
+                self.state = RouterState::Ground;
+            }
+            0x1b => {
+                // Another ESC restarts the sequence
+                self.seq_bytes.clear();
+                self.seq_bytes.push(byte);
+                self.state = RouterState::Esc;
+            }
+            _ => {
+                self.reset();
+            }
+        }
+    }
+
+    /// Handle a complete APC sequence (ST received).
+    fn handle_apc_final(&mut self, events: &mut Vec<SequenceEvent>) {
+        let raw_bytes = std::mem::take(&mut self.seq_bytes);
+        let command = raw_bytes
+            .strip_prefix(b"\x1b_G")
+            .and_then(|body| body.strip_suffix(b"\x1b\\"));
+        if command.is_some_and(|command| self.forwards_graphics(command)) {
+            events.push(SequenceEvent::ForwardApc { raw_bytes });
+        }
+        self.state = RouterState::Ground;
+    }
+
+    /// Whether a kitty graphics command may reach the real terminal.
+    ///
+    /// Direct placements (`a=T`, `a=p`) draw at the cursor, which on the real
+    /// terminal belongs to the renderer, so only virtual placements (`U=1`)
+    /// pass. Their position comes from the placeholder cells in the VT.
+    fn forwards_graphics(&mut self, command: &[u8]) -> bool {
+        let control = command.split(|&b| b == b';').next().unwrap_or_default();
+        let value = |key: u8| {
+            control
+                .split(|&b| b == b',')
+                .find_map(|pair| pair.strip_prefix(&[key, b'='][..]))
+        };
+        let forward = match value(b'a') {
+            Some(b"T" | b"p") => value(b'U') == Some(b"1"),
+            Some(_) => true,
+            None => !self.dropping_graphics_chunks,
+        };
+        self.dropping_graphics_chunks = !forward && value(b'm') == Some(b"1");
+        forward
     }
 
     /// Handle a complete CSI sequence (final byte received).
@@ -855,6 +932,71 @@ impl EscapeScanner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // -- Kitty graphics tests --
+
+    fn forwarded_apc(events: Vec<SequenceEvent>) -> Vec<Vec<u8>> {
+        events
+            .into_iter()
+            .filter_map(|event| match event {
+                SequenceEvent::ForwardApc { raw_bytes } => Some(raw_bytes),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn forwards_graphics_query_transmit_delete_and_virtual_placement() {
+        for command in [
+            b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\".as_slice(),
+            b"\x1b_Gt=f,i=1,f=100,q=2;L3RtcC9hLnBuZw==\x1b\\",
+            b"\x1b_Ga=p,U=1,i=1,p=2,C=1,c=10,r=5,q=2\x1b\\",
+            b"\x1b_Ga=T,U=1,i=1,f=100;AAAA\x1b\\",
+            b"\x1b_Ga=d,d=i,i=1,q=2\x1b\\",
+        ] {
+            let events = EscapeScanner::new().scan(command);
+            assert_eq!(forwarded_apc(events), [command]);
+        }
+    }
+
+    #[test]
+    fn drops_graphics_that_draw_at_the_cursor_with_all_their_chunks() {
+        let mut scanner = EscapeScanner::new();
+        let events = scanner.scan(
+            b"\x1b_Ga=p,i=1\x1b\\\x1b_Ga=T,f=100,m=1;AAAA\x1b\\\x1b_Gm=1;AAAA\x1b\\\x1b_Gm=0;AAAA\x1b\\",
+        );
+        assert!(forwarded_apc(events).is_empty());
+
+        let next = b"\x1b_Gi=2,f=100;AAAA\x1b\\";
+        assert_eq!(forwarded_apc(scanner.scan(next)), [next]);
+    }
+
+    #[test]
+    fn forwards_graphics_chunk_split_across_reads() {
+        let mut command = b"\x1b_Gt=d,i=1,f=100,m=1;".to_vec();
+        command.extend(std::iter::repeat_n(b'A', 4096));
+        command.extend_from_slice(b"\x1b\\");
+
+        let mut scanner = EscapeScanner::new();
+        let events: Vec<_> = command
+            .chunks(1000)
+            .flat_map(|chunk| scanner.scan(chunk))
+            .collect();
+        assert_eq!(forwarded_apc(events), [command]);
+    }
+
+    #[test]
+    fn ignores_other_apc_and_recovers_from_aborted_graphics() {
+        let mut scanner = EscapeScanner::new();
+        assert!(scanner.scan(b"\x1b_tmux;hello\x1b\\").is_empty());
+        assert!(scanner.scan(b"\x1b_Gi=1;AA\x18").is_empty());
+
+        let events = scanner.scan(b"\x1b_Gi=1;AA\x1b[c");
+        assert!(matches!(
+            events.as_slice(),
+            [SequenceEvent::ForwardCsi { .. }]
+        ));
+    }
 
     // -- DEC private mode tests --
 

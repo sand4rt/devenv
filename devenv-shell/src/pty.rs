@@ -167,12 +167,21 @@ impl Pty {
 pub fn get_terminal_size() -> PtySize {
     const DEFAULT_SIZE: (u16, u16) = (80, 24);
     let (cols, rows) = usable_terminal_size(crossterm::terminal::size(), DEFAULT_SIZE);
+    let (pixel_width, pixel_height) = get_terminal_pixel_size();
     PtySize {
         rows,
         cols,
-        pixel_width: 0,
-        pixel_height: 0,
+        pixel_width,
+        pixel_height,
     }
+}
+
+/// Programs that draw images derive the cell size from the pixel size.
+/// `(0, 0)` means the terminal does not report it.
+pub(crate) fn get_terminal_pixel_size() -> (u16, u16) {
+    crossterm::terminal::window_size()
+        .map(|size| (size.width, size.height))
+        .unwrap_or_default()
 }
 
 fn usable_terminal_size(size: std::io::Result<(u16, u16)>, default: (u16, u16)) -> (u16, u16) {

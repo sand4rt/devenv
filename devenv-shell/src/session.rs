@@ -11,7 +11,7 @@ use crate::escape_state::{
 use crate::indicators::Indicators;
 use crate::keybindings::{ShellAction, ShellKeybindings};
 use crate::protocol::{ShellCommand, ShellEvent};
-use crate::pty::{Pty, PtyError, get_terminal_size};
+use crate::pty::{Pty, PtyError, get_terminal_pixel_size, get_terminal_size};
 use crate::status_line::{SPINNER_INTERVAL_MS, StatusLine};
 use crate::terminal::RawModeGuard;
 use crate::terminal_commands::{
@@ -1615,9 +1615,10 @@ impl ShellSession {
     /// Get the PTY size, reserving 1 row for status line if enabled.
     fn pty_size(&self) -> PtySize {
         if self.config.show_status_line {
+            let cell_height = self.size.pixel_height / self.size.rows.max(1);
             PtySize {
                 rows: self.size.rows.saturating_sub(1).max(1),
-                cols: self.size.cols,
+                pixel_height: self.size.pixel_height.saturating_sub(cell_height),
                 ..self.size
             }
         } else {
@@ -1761,11 +1762,12 @@ impl ShellSession {
             && cols != 0
             && rows != 0
         {
+            let (pixel_width, pixel_height) = get_terminal_pixel_size();
             self.size = PtySize {
                 rows,
                 cols,
-                pixel_width: 0,
-                pixel_height: 0,
+                pixel_width,
+                pixel_height,
             };
         }
         tracing::trace!(
@@ -2283,11 +2285,12 @@ impl ShellSession {
                         let old_native_rows = self.size.rows;
                         let shrinking_primary =
                             primary_height_shrunk(old_native_rows, rows, vt.active_screen().ok());
+                        let (pixel_width, pixel_height) = get_terminal_pixel_size();
                         self.size = PtySize {
                             rows,
                             cols,
-                            pixel_width: 0,
-                            pixel_height: 0,
+                            pixel_width,
+                            pixel_height,
                         };
                         let exclusion_start = if shrinking_primary {
                             Some(vt.track_grid_ref(active_point(0))?)
@@ -3130,6 +3133,32 @@ mod tests {
         assert!(replayed_style.strikethrough);
         assert!(replayed_style.overline);
         assert_eq!(replayed_style.underline, Underline::Curly);
+    }
+
+    #[test]
+    fn renderer_preserves_kitty_image_placeholders() {
+        // Image id in the foreground color, placement id in the underline
+        // color, row and column in the combining marks.
+        let cells = "\u{10EEEE}\u{305}\u{305}\u{10EEEE}\u{305}\u{30D}";
+        let mut vt = test_vt(DEFAULT_MAX_SCROLLBACK);
+        let mut renderer = test_renderer(&vt);
+        renderer
+            .feed(
+                &mut vt,
+                format!("\x1b[38;2;1;2;3;58;2;0;0;7m{cells}\x1b[0m"),
+            )
+            .unwrap();
+
+        let mut out = Vec::new();
+        renderer.render_full(&mut out, &vt).unwrap();
+
+        let mut replay = test_vt(DEFAULT_MAX_SCROLLBACK);
+        replay.vt_write(&out);
+        assert_eq!(row_plain_text(&replay, active_point(0)).trim_end(), cells);
+        assert_eq!(
+            replay.grid_ref(active_point(0)).unwrap().style().unwrap(),
+            vt.grid_ref(active_point(0)).unwrap().style().unwrap()
+        );
     }
 
     #[test]

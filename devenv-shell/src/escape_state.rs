@@ -230,6 +230,9 @@ pub fn process_escape_events(
             SequenceEvent::ForwardScreenTitle { raw_bytes } => {
                 stdout.write_all(&raw_bytes)?;
             }
+            SequenceEvent::ForwardApc { raw_bytes } => {
+                stdout.write_all(&raw_bytes)?;
+            }
             SequenceEvent::KittyKeyboard {
                 raw_bytes,
                 stack_delta,
