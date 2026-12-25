@@ -29,7 +29,7 @@ use libghostty_vt::fmt::{Format, Formatter, FormatterOptions};
 use libghostty_vt::render::{
     CellIteration, CellIterator, Colors, Dirty, RenderState, RowIteration, RowIterator,
 };
-use libghostty_vt::screen::{CellContentTag, Screen, TrackedGridRef};
+use libghostty_vt::screen::{CellContentTag, CellWide, Screen, TrackedGridRef};
 use libghostty_vt::selection::Selection;
 use libghostty_vt::style::{PaletteIndex, RgbColor};
 #[cfg(test)]
@@ -210,19 +210,63 @@ impl RowFormatter {
         vt: &Terminal<'_, '_>,
         point: Point,
     ) -> Result<&[u8], libghostty_vt::Error> {
+        self.bytes.clear();
+        let cols = vt.cols()?;
+        if cols == 0 {
+            return Ok(&self.bytes);
+        }
+
+        // Ghostty's formatter writes cells that were skipped by cursor
+        // movement as spaces in the preceding pen, so an underlined path
+        // followed by a right prompt became a full-width underline. Format
+        // styled rows run by run and reset before each skipped stretch.
+        let runs = if vt.grid_ref(point)?.row()?.is_styled()? {
+            content_runs(vt, point, cols)?
+        } else {
+            Vec::new()
+        };
+        if runs.len() <= 1 {
+            let mut bytes = std::mem::take(&mut self.bytes);
+            let result = self.format_range(vt, point, 0, cols - 1, &mut bytes);
+            self.bytes = bytes;
+            result?;
+            return Ok(&self.bytes);
+        }
+
+        let mut row = std::mem::take(&mut self.bytes);
+        let mut scratch = Vec::new();
+        let mut col = 0;
+        for (start, end) in runs {
+            if start > col {
+                row.extend_from_slice(b"\x1b[0m");
+                row.resize(row.len() + usize::from(start - col), b' ');
+            }
+            if let Err(error) = self.format_range(vt, point, start, end, &mut scratch) {
+                self.bytes = row;
+                return Err(error);
+            }
+            row.extend_from_slice(&scratch);
+            col = end + 1;
+        }
+        self.bytes = row;
+        Ok(&self.bytes)
+    }
+
+    fn format_range(
+        &self,
+        vt: &Terminal<'_, '_>,
+        point: Point,
+        start_col: u16,
+        end_col: u16,
+        bytes: &mut Vec<u8>,
+    ) -> Result<(), libghostty_vt::Error> {
         // `Formatter::format_buf` takes a slice, so restore the retained
         // vector's full capacity after the prior row was truncated to its
         // written length. This avoids a needless OutOfSpace/retry for a
         // longer row following a short one.
-        self.bytes.resize(self.bytes.capacity(), 0);
-        let cols = vt.cols()?;
-        if cols == 0 {
-            self.bytes.clear();
-            return Ok(&self.bytes);
-        }
-
-        let start = vt.grid_ref(point)?;
-        let end = vt.grid_ref(point_with_x(point, cols - 1))?;
+        bytes.resize(bytes.capacity().max(256), 0);
+        let start = vt.grid_ref(point_with_x(point, start_col))?;
+        let end = vt.grid_ref(point_with_x(point, end_col))?;
         let selection = Selection::new(start, end, true);
         // Unlike Terminal::format_selection_buf, the configurable formatter
         // leaves all terminal/screen extras disabled by default. A row repaint
@@ -239,17 +283,17 @@ impl RowFormatter {
             .with_selection(&selection);
         let mut formatter = Formatter::new(vt, options)?;
         loop {
-            match formatter.format_buf(&mut self.bytes) {
+            match formatter.format_buf(bytes) {
                 Ok(written) => {
-                    self.bytes.truncate(written);
-                    return Ok(&self.bytes);
+                    bytes.truncate(written);
+                    return Ok(());
                 }
                 Err(libghostty_vt::Error::OutOfSpace { .. }) => {
                     // The low-level formatter's buffer API currently loses
                     // the required length in its Rust error conversion. Query
                     // it explicitly only on this cold growth path.
                     let required = formatter.format_len()?;
-                    self.bytes.resize(required.max(self.bytes.len() * 2), 0);
+                    bytes.resize(required.max(bytes.len() * 2), 0);
                 }
                 Err(error) => return Err(error),
             }
@@ -342,6 +386,34 @@ impl RowFormatter {
         }
         Ok(())
     }
+}
+
+/// Inclusive column ranges of cells that hold text, styling, a background,
+/// or half of a wide character. Cells between ranges were never written.
+fn content_runs(
+    vt: &Terminal<'_, '_>,
+    point: Point,
+    cols: u16,
+) -> Result<Vec<(u16, u16)>, libghostty_vt::Error> {
+    let mut runs: Vec<(u16, u16)> = Vec::new();
+    for col in 0..cols {
+        let cell = vt.grid_ref(point_with_x(point, col))?.cell()?;
+        let occupied = cell.has_text()?
+            || cell.has_styling()?
+            || !matches!(
+                cell.content_tag()?,
+                CellContentTag::Codepoint | CellContentTag::CodepointGrapheme
+            )
+            || !matches!(cell.wide()?, CellWide::Narrow);
+        if !occupied {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((_, end)) if *end + 1 == col => *end = col,
+            _ => runs.push((col, col)),
+        }
+    }
+    Ok(runs)
 }
 
 enum RowRender {
@@ -3186,6 +3258,42 @@ mod tests {
             replay.grid_ref(active_point(0)).unwrap().style().unwrap(),
             vt.grid_ref(active_point(0)).unwrap().style().unwrap()
         );
+    }
+
+    #[test]
+    fn renderer_does_not_extend_styles_into_skipped_cells() {
+        // zsh-syntax-highlighting underlines a path, then zsh moves the
+        // cursor right to draw the right prompt. The skipped cells must
+        // stay unstyled instead of drawing a full-width underline.
+        let mut vt = test_vt(DEFAULT_MAX_SCROLLBACK);
+        let mut renderer = test_renderer(&vt);
+        renderer
+            .feed(&mut vt, "$ cd \x1b[4m..\x1b[24m\x1b[5Cright")
+            .unwrap();
+        let gap = point_with_x(active_point(0), 10);
+        assert_eq!(
+            vt.grid_ref(gap).unwrap().style().unwrap().underline,
+            Underline::None
+        );
+
+        let mut out = Vec::new();
+        renderer.render_full(&mut out, &vt).unwrap();
+
+        let mut replay = test_vt(DEFAULT_MAX_SCROLLBACK);
+        replay.vt_write(&out);
+        assert_eq!(
+            row_plain_text(&replay, active_point(0)).trim_end(),
+            row_plain_text(&vt, active_point(0)).trim_end()
+        );
+        for x in 5..COLS {
+            let point = point_with_x(active_point(0), x);
+            assert_eq!(
+                replay.grid_ref(point).unwrap().style().unwrap(),
+                vt.grid_ref(point).unwrap().style().unwrap(),
+                "column {x} replayed with a different style: {:?}",
+                String::from_utf8_lossy(&out)
+            );
+        }
     }
 
     #[test]
